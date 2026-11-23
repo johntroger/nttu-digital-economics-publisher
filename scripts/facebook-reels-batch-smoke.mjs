@@ -5,8 +5,9 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
-assert(process.env.PROJECT_TASK_TMP);
-const folder = join(process.env.PROJECT_TASK_TMP, 'reels-mock');
+const taskTemporaryRoot = process.env.PROJECT_TASK_TMP ?? process.env.NODE_COMPILE_CACHE;
+assert(taskTemporaryRoot, 'Run through the cleanup wrapper.');
+const folder = join(taskTemporaryRoot, 'reels-mock');
 await mkdir(folder, { recursive: true });
 const bytes = Buffer.from('offline-approved-mp4');
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -71,6 +72,8 @@ const runtime = resolve('scripts/facebook-reels-schedule.mjs');
 const environment = { ...process.env, GITHUB_ACTIONS: 'false',
   META_PAGE_ACCESS_TOKEN: 'offline-token', META_APP_SECRET: 'offline-secret',
   FACEBOOK_REELS_MANIFEST: Buffer.from(JSON.stringify(manifest)).toString('base64') };
+// Exercise the legacy GitHub wrapper as well as the local task wrapper.
+delete environment.PROJECT_TASK_TMP;
 function run() {
   const result = spawnSync(process.execPath, ['--import', pathToFileURL(mockFile).href, runtime, '--apply'], {
     cwd: folder, env: environment, encoding: 'utf8', timeout: 10000,
