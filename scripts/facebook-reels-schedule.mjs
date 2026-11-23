@@ -1,16 +1,19 @@
 import { createHash, createHmac } from 'node:crypto';
-import { mkdir, readFile, writeFile, rename, open } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, rename, open, appendFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 const page = '817593604765443';
 const graph = 'https://graph.facebook.com/v27.0';
-const episodes = Array.from({ length: 10 }, (_, i) => String(i + 2).padStart(2, '0'));
+const firstBatchEpisodes = Array.from({ length: 10 }, (_, i) => String(i + 2).padStart(2, '0'));
+const nextBatchEpisodes = Array.from({ length: 10 }, (_, i) => String(i + 12));
 const content = new URL('../content/tiktok/', import.meta.url);
 const folder = resolve('tmp/facebook-nttu-reels');
 const hash = value => createHash('sha256').update(value).digest('hex');
 const normalize = value => value.replace(/\r\n/g, '\n').trim();
 const readJSON = async path => JSON.parse(await readFile(path, 'utf8'));
 const ledger = resolve(folder, 'schedule.json');
+const videoBytes = new Map();
+let metaCalls = 0;
 
 function requireThat(condition, message) {
   if (!condition) throw new Error(message);
@@ -45,6 +48,7 @@ async function verifyVideo(video, episode) {
     length > 0 && length <= 5_000_000, `R2 không trả đúng MP4 Tập ${episode}.`);
   const bytes = Buffer.from(await response.arrayBuffer());
   requireThat(bytes.length === length && hash(bytes) === videoSha256, `SHA-256 Tập ${episode} không khớp.`);
+  videoBytes.set(episode, bytes);
 }
 
 function buildSchedule(videos, now) {
@@ -57,6 +61,7 @@ function buildSchedule(videos, now) {
 }
 
 async function request(url, init, label) {
+  requireThat(++metaCalls <= 1200, 'Đã đạt giới hạn yêu cầu Meta của lần chạy.');
   let response;
   try {
     response = await fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(25_000) });
@@ -85,9 +90,11 @@ function metaClient(token, secret) {
         body: new URLSearchParams({ ...params, appsecret_proof: proof }),
       }, label);
     },
-    async upload(url, source) {
+    async upload(url, bytes) {
       return request(url, {
-        method: 'POST', headers: { Authorization: `OAuth ${token}`, file_url: source },
+        method: 'POST', headers: { Authorization: `OAuth ${token}`, offset: '0',
+          file_size: String(bytes.length), 'Content-Type': 'application/octet-stream' },
+        body: bytes,
       }, 'Tải Reel từ R2');
     },
   };
@@ -160,7 +167,7 @@ async function scheduleOne(meta, entry, video, plan) {
   requireThat(upload.origin === 'https://rupload.facebook.com' && !upload.username && !upload.password &&
     !upload.search && !upload.hash && new RegExp(`^/video-upload/v\\d+\\.\\d+/${entry.videoId}$`).test(upload.pathname),
   'Địa chỉ tải lên Meta không hợp lệ.');
-  const result = await meta.upload(upload.href, video.url);
+  const result = await meta.upload(upload.href, videoBytes.get(video.episode));
   requireThat(result.success === true, 'Meta chưa xác nhận đã nhận MP4.');
   entry.state = 'submitting';
   await save(plan);
@@ -184,9 +191,33 @@ async function main() {
   const encodedManifest = process.env.FACEBOOK_REELS_MANIFEST;
   const manifest = encodedManifest
     ? JSON.parse(Buffer.from(encodedManifest, 'base64').toString('utf8'))
-    : await Promise.all(episodes.map(loadLocalVideo));
+    : await Promise.all(firstBatchEpisodes.map(loadLocalVideo));
   const videos = Array.isArray(manifest) ? manifest : manifest.videos;
-  requireThat(Array.isArray(videos) && videos.length === episodes.length, 'Danh sách tập không khớp.');
+  requireThat(Array.isArray(videos) && videos.length === 10, 'Danh sách tập không khớp.');
+  const episodes = videos.map(video => video.episode);
+  const signature = JSON.stringify(episodes);
+  requireThat(signature === JSON.stringify(firstBatchEpisodes) || signature === JSON.stringify(nextBatchEpisodes),
+    'Chỉ dùng lô NTTU 02–11 hoặc 12–21.');
+  const cost = manifest.costCheck;
+  requireThat(cost?.r2?.storageClass === 'Standard' && cost.r2.storageBytes < 1_000_000_000 &&
+    cost.r2.classA < 10000 && cost.r2.classB < 10000 &&
+    Date.now() - Date.parse(cost.checkedAt) >= 0 && Date.now() - Date.parse(cost.checkedAt) < 3600_000 &&
+    cost.maxR2Reads === 10 && cost.maxExtraStorageBytes <= 5_000_000,
+  'Chưa xác minh quota miễn phí cho lô này.');
+  if (process.env.GITHUB_ACTIONS === 'true') {
+    requireThat(process.env.GITHUB_REPOSITORY === 'johntroger/nttu-digital-economics-publisher' &&
+      process.env.GITHUB_REF === 'refs/heads/main' && process.env.RUNNER_ENVIRONMENT === 'github-hosted' &&
+      process.env.GITHUB_SHA === process.env.PRODUCTION_RUNNER_RELEASE, 'Workflow context mismatch.');
+    const repo = await fetch('https://api.github.com/repos/johntroger/nttu-digital-economics-publisher', {
+      headers: { Authorization: 'Bearer ' + process.env.GITHUB_TOKEN },
+      redirect: 'error', signal: AbortSignal.timeout(10000),
+    }).then(response => {
+      requireThat(response.ok, 'Không xác minh được tài khoản GitHub.');
+      return response.json();
+    });
+    requireThat(repo.full_name === 'johntroger/nttu-digital-economics-publisher' &&
+      repo.private === false && repo.visibility === 'public', 'GitHub public runner chưa xác minh.');
+  }
   for (const [i, episode] of episodes.entries()) await verifyVideo(videos[i], episode);
   if (mode === '--manifest') {
     await mkdir(folder, { recursive: true });
@@ -241,7 +272,18 @@ async function main() {
   }
 }
 
+async function receiptToLog() {
+  const receipt = await readFile(ledger, 'utf8').catch(() => null);
+  if (!receipt) return;
+  const parsed = JSON.parse(receipt);
+  console.log('NTTU_REELS_RECEIPT=' + Buffer.from(JSON.stringify(parsed)).toString('base64'));
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    const lines = parsed.items.map(entry => `- Tập ${entry.episode}: ${entry.state}, ${entry.scheduledAt}, ${entry.postId ?? entry.videoId ?? 'pending'}`);
+    await appendFile(process.env.GITHUB_STEP_SUMMARY, lines.join('\n') + '\n');
+  }
+}
+
 main().catch(error => {
   console.error(error.message);
   process.exitCode = 1;
-});
+}).finally(receiptToLog);
