@@ -88,7 +88,9 @@ export function assessProductionDaily({health,status,snapshot,metaProof,actionsE
  const valid=snapshot?.environment==='production'&&snapshot.migration_count===16&&snapshot.legacy_enabled===0&&snapshot.enabled===1&&snapshot.paused_by_user===0&&/^\d{4}-\d{2}-\d{2}$/.test(snapshot.start_date??'')&&Number.isSafeInteger(snapshot.published_today)&&snapshot.published_today>=0&&snapshot.published_today<=1&&Number.isSafeInteger(snapshot.unresolved_today)&&snapshot.unresolved_today>=0;
  if(!valid)codes.push('database');
  else if(snapshot.start_date<=day){
-  const due=Date.parse(day+'T10:00:00+07:00');
+  const publishTime=p?.publishTime??'10:00';
+  if(!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(publishTime))codes.push('config');
+  const due=Date.parse(day+'T'+publishTime+':00+07:00');
   if(snapshot.unresolved_today>0||p?.counts?.unknown>0)codes.push('unknown');
   if(now>=due+20*60000&&snapshot.published_today===0)codes.push(snapshot.unresolved_today>0?'unknown':'late');
   if(now>=due+20*60000&&(!Number.isSafeInteger(snapshot.runner_last_complete_at)||snapshot.runner_last_complete_at<due||snapshot.runner_last_complete_at>now+60000))codes.push('heartbeat');
