@@ -42,7 +42,7 @@ async function authorized(r:Request,e:RunnerBindings){
 const identitySQL=`SELECT i.database_id,a.paused_by_user,a.maintenance_owner,a.blocked_reasons,a.operation_generation,
  (SELECT count(*) FROM production_publisher_usage WHERE day=?) today_used,
  (SELECT count(*) FROM schema_migrations) migrations,(SELECT count(*) FROM schema_migrations WHERE name='0016_production_publisher_runner.sql') runner_schema,
- c.enabled,c.revision,c.connection_hash,c.start_date,c.active_job,c.blocked,(SELECT state FROM production_publisher_jobs WHERE id=c.active_job) job_state FROM production_identity i
+ c.enabled,c.revision,c.connection_hash,c.start_date,c.publish_time,c.active_job,c.blocked,(SELECT state FROM production_publisher_jobs WHERE id=c.active_job) job_state FROM production_identity i
  JOIN application_state a ON a.environment=i.environment JOIN production_publisher_config c ON c.id=1
  WHERE i.id=1 AND i.environment='production' AND i.schema_version=1`;
 const live=(state:Row)=>state.enabled===1&&state.paused_by_user===0&&state.maintenance_owner===null&&state.blocked_reasons==='[]'&&state.blocked===null;
@@ -95,7 +95,7 @@ async function claim(e:RunnerBindings,b:Row,n:number,state:Row,p:Row|undefined){
  if(!live(state)||!state.start_date||day(n)<state.start_date)return answer({state:'closed'});
  if(state.today_used>0)return answer({state:'day_complete'});
  if(!p)return answer({state:'publication_approval_required'});
- if(day(p.due_at)!==p.business_date||p.mode==='normal'&&p.due_at!==scheduledInstant(p.business_date).getTime())fail('RUNNER_PERMIT_TIME_INVALID');
+ if(day(p.due_at)!==p.business_date||p.mode==='normal'&&p.due_at!==scheduledInstant(p.business_date,e.PRODUCTION_PUBLISH_TIME??state.publish_time).getTime())fail('RUNNER_PERMIT_TIME_INVALID');
  const id='runner-job:'+crypto.randomUUID();
  const created=await batch(e,[q(e,`INSERT INTO production_publisher_jobs(id,permit,day,post,version,snapshot,caption,checksum,config_revision,operation_generation,state,lease_until,created_at)
  SELECT ?,p.id,p.business_date,v.post_id,v.id,'{"runner":true}',p.caption,p.checksum,c.revision,a.operation_generation,'held',?,?
@@ -264,7 +264,7 @@ export async function runnerAPI(request:Request,e:RunnerBindings,clock:()=>numbe
   }
   if(path==='/runner/watchdog'){
    only(input,[]);const runtime=await first(e,'SELECT last_received_at,last_complete_at,state FROM production_publisher_runtime WHERE id=1');
-   const due=scheduledInstant(day(n)).getTime();
+   const due=scheduledInstant(day(n),e.PRODUCTION_PUBLISH_TIME??state.publish_time).getTime();
    const stale=!runtime||!Number.isSafeInteger(runtime.last_received_at)||runtime.last_received_at>n||n-runtime.last_received_at>36*3600000||live(state)&&n>=due+20*60000&&runtime.last_received_at<due;
    const failed=['runner_failed','runner_needs_reconciliation'].includes(runtime?.state)||runtime?.state==='runner_started'&&n-runtime.last_received_at>10*60000;
    return answer({state:stale?'runner_not_started':failed?'runner_incomplete':'observed',release:e.RELEASE_SHA},stale||failed?503:200);

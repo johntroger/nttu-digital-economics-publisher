@@ -73,7 +73,7 @@ export async function publisherPreflight(e:PublisherBindings,now=Date.now(),obse
  if(view!.publisher_schema!==1)return {schemaReady:false,state:'closed',publishingEnabled:false};
  const config=JSON.parse(view!.config),runtime=JSON.parse(view!.runtime),counts=JSON.parse(view!.counts);
  const publishingEnabled=productionPublishingEnabled(e,state,config!.enabled,config!.blocked);
- return {schemaReady:true,state:counts!.unknown?'unknown':counts!.in_flight?'in_flight':publishingEnabled?'armed':'closed',publishingEnabled,paused:state.paused_by_user===1,checkedAt:new Date(now).toISOString(),serverDate:day(now),publishTime:POLICY.publishTime,timeZone:POLICY.timeZone,config,runtime,counts,
+ return {schemaReady:true,state:counts!.unknown?'unknown':counts!.in_flight?'in_flight':publishingEnabled?'armed':'closed',publishingEnabled,paused:state.paused_by_user===1,checkedAt:new Date(now).toISOString(),serverDate:day(now),publishTime:e.PRODUCTION_PUBLISH_TIME??config.publish_time,timeZone:POLICY.timeZone,config,runtime,counts,
   engine:Number(state.migration_count)===16?'runner':'legacy',gates:{deployment:Number(state.migration_count)===16?e.PRODUCTION_RUNNER_ENABLED==='true'&&e.PRODUCTION_PUBLISHER_ENABLED==='false':e.PRODUCTION_PUBLISHER_ENABLED==='true',database:config!.enabled===1,ownerPublicationApproval:counts!.permits>0,httpPublisher:Number(state.migration_count)===16?!!e.PRODUCTION_RUNNER_TOKEN:!!e.PRODUCTION_PUBLISHER_TOKEN},realPublication:counts!.publications===0?'NOT_RUN':'RECORDED'};
 }
 export async function publisherAuthorized(request:Request,e:PublisherBindings){

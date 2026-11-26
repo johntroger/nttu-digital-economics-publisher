@@ -5,7 +5,7 @@ import {verifiedBytes} from '../cloud/storage.ts';
 import {productionMetaStatus} from './meta.ts';
 import {operationsStatus} from './operations.ts';
 import {digest,readSnapshot,readCursor,initialCursor,signCursor} from './read-pages.ts';
-export interface ManagementBindings extends CloudBindings { PRODUCTION_DATABASE_ID?:string; PRODUCTION_ASSET_BUCKET?:string; PRODUCTION_MONITOR_TOKEN?:string; PRODUCTION_TRIGGER_TOKEN?:string; PRODUCTION_PUBLISHER_ENABLED?:string; PRODUCTION_PUBLISHER_TOKEN?:string; PRODUCTION_RUNNER_ENABLED?:string; PRODUCTION_RUNNER_TOKEN?:string; RUNNER_ORIGIN?:string }
+export interface ManagementBindings extends CloudBindings { PRODUCTION_PUBLISH_TIME?:string; PRODUCTION_DATABASE_ID?:string; PRODUCTION_ASSET_BUCKET?:string; PRODUCTION_MONITOR_TOKEN?:string; PRODUCTION_TRIGGER_TOKEN?:string; PRODUCTION_PUBLISHER_ENABLED?:string; PRODUCTION_PUBLISHER_TOKEN?:string; PRODUCTION_RUNNER_ENABLED?:string; PRODUCTION_RUNNER_TOKEN?:string; RUNNER_ORIGIN?:string }
 type Row=Record<string,unknown>;
 export function assertProductionEnvironment(env:ManagementBindings) {
   if(env.APP_ENV!=='production'||env.INTEGRATION_MODE!=='management'||env.DAILY_PUBLISHING_ENABLED!=='false'
@@ -67,7 +67,7 @@ export async function managementData(env:ManagementBindings) {
   const operations=await operationsStatus(env);
   return {environment:'production',readOnly:true,publishingEnabled:false,schedulerImplemented:false,
     ownerLoginConfigured:authConfigured(env),targetPageUrl:state.target_page_url,pageId:meta.pageId,connectionVerified:meta.lastCheck?.verifiedReadOnly??false,meta,operations,
-    publishTime:state.publish_time,timeZone:state.timezone,paused:true,
+    publishTime:env.PRODUCTION_PUBLISH_TIME??state.publish_time,timeZone:state.timezone,paused:true,
     posts:posts.map(p=>{const meta=JSON.parse(String(p.metadata_json));return {...p,metadata_json:undefined,
       sourceRefs:meta.sourceRefs??[],contentDesignApproved:Boolean(p.review_id),imageUrl:p.image_id?'/api/library/files/'+p.image_id:null,caption:composeCaption(String(p.body))};}),history,notifications,schedule,library,libraryFiles,
     footer:FOOTER,separator:CAPTION_SEPARATOR};
@@ -86,7 +86,7 @@ export async function managementSummary(env:ManagementBindings){
  const state=await productionState(env);
  const result=await env.DB!.prepare(`SELECT (SELECT count(*) FROM posts) posts,(SELECT count(*) FROM posts WHERE pool='scheduled') main,(SELECT count(*) FROM posts WHERE pool='reserve') reserve,(SELECT count(*) FROM cloud_library WHERE state='complete') files,(SELECT count(*) FROM ${Number(state.migration_count)>=14?'production_publisher_usage':'publications'}) publications,${Number(state.migration_count)>=14?'(SELECT enabled FROM production_publisher_config WHERE id=1) publisher_enabled,(SELECT blocked FROM production_publisher_config WHERE id=1) publisher_blocked':'0 publisher_enabled,NULL publisher_blocked'}`).first<Row>();
  if(!result)throw Error('PRODUCTION_DATABASE_UNAVAILABLE');const {publisher_enabled,publisher_blocked,...counts}=result;
- return {environment:'production',readOnly:true,schema:Number(state.migration_count),publisherEngine:Number(state.migration_count)===16?'runner':'legacy',publishingEnabled:productionPublishingEnabled(env,state,publisher_enabled,publisher_blocked),paused:state.paused_by_user===1,targetPageUrl:state.target_page_url,publishTime:state.publish_time,timeZone:state.timezone,counts};
+ return {environment:'production',readOnly:true,schema:Number(state.migration_count),publisherEngine:Number(state.migration_count)===16?'runner':'legacy',publishingEnabled:productionPublishingEnabled(env,state,publisher_enabled,publisher_blocked),paused:state.paused_by_user===1,targetPageUrl:state.target_page_url,publishTime:env.PRODUCTION_PUBLISH_TIME??state.publish_time,timeZone:state.timezone,counts};
 }
 export async function managementPostPage(env:ManagementBindings,token?:string,now=Date.now()){
  await productionState(env);const c0=await readCursor(env,token,'post-list',now),before=await readSnapshot(env,now),snapshot=await digest(before);
