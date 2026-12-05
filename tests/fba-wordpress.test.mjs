@@ -60,6 +60,12 @@ test('Unknown sample without a remote hint stays locked and never repeats POST',
   await assert.rejects(publishWordPressSample(s),/WORDPRESS_TEST_UNKNOWN_NO_REPOST/);
  }finally{await f.dispose();}
 });
+test('An owner pause after the sample intent but before dispatch prevents every Meta POST',async()=>{
+ const f=await runnerFixture();try{
+  const s=await sampleFixture(f),db=s.db;s.db={async batch(q){const r=await db.batch(q);if(q.some(x=>x.sql.startsWith('INSERT')&&x.params?.[0]?.endsWith?.(':intent')))f.db.exec("UPDATE application_state SET paused_by_user=1,operation_generation=operation_generation+1 WHERE environment='production'");return r;}};
+  await assert.rejects(publishWordPressSample(s),/WORDPRESS_TEST_FINAL_FENCE_CHANGED/);assert.equal(s.sends(),0);
+ }finally{await f.dispose();}
+});
 
 test('WordPress source copies text, pins the original PNG, and denies other origins or authorization',async()=>{
  const f=await runnerFixture();try{
