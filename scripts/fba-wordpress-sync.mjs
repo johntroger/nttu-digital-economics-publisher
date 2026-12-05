@@ -36,10 +36,11 @@ export async function facebookSourceHistory(posts,env,transport=fetch){
  }
  return [...seen];
 }
-export async function prepareWordPress(db,{transport=fetch,now=Date.now(),history=[]}={}){
+export async function prepareWordPress(db,{transport=fetch,now=Date.now(),history=[],posts:providedPosts}={}){
  const before=await sourceSnapshot(db),today=businessDate(new Date(now)),start=businessDate(new Date(now+86400000));
- const posts=await catalogue(transport);assert(posts.length,'WORDPRESS_EMPTY_CATALOGUE');
- const seen=new Set([...history,...before.seen.map(x=>Number(x.batch_id.split(':')[1]))]);
+ const reserved=await select(db,"SELECT fingerprint FROM editor_imports WHERE batch_id LIKE 'fba-wordpress-test:%:intent'");
+ const posts=providedPosts??await catalogue(transport);assert(posts.length,'WORDPRESS_EMPTY_CATALOGUE');
+ const seen=new Set([...history,...before.seen.map(x=>Number(x.batch_id.split(':')[1])),...reserved.map(x=>JSON.parse(x.fingerprint).wordpressId)]);
  const used=new Set(before.usage.map(x=>x.post));
  const heldToday=new Set(before.permits.filter(x=>x.business_date<=today).map(x=>x.post_id));
  for(const p of posts)if(before.usage.some(x=>x.caption.includes(p.link)))seen.add(p.id);
@@ -99,12 +100,15 @@ export async function applyWordPress(db,plan){
  }
  const live=await select(db,'SELECT p.*,v.post_id FROM production_send_permits p JOIN post_versions v ON v.id=p.version_id WHERE p.revoked=0 AND p.business_date>=? ORDER BY p.business_date',[plan.start]);
  assert.equal(live.length,plan.rows.length);for(const row of plan.rows)assert(live.some(x=>x.version_id===row.versionId&&x.due_at===row.dueAt&&x.caption===row.caption&&x.checksum===row.checksum));
- return {source:WORDPRESS_ORIGIN+'/category/kinh-te-so/',start:plan.start,end:plan.rows.at(-1)?.day??null,count:plan.rows.length,time:'08:00',historyScanSeen:plan.history.length,skipped:plan.skipped,first:plan.rows[0]?{title:plan.rows[0].title,url:plan.rows[0].metadata.wordpress.url}:null,metaPosts:0};
+ return {source:WORDPRESS_ORIGIN+'/category/kinh-te-so/',start:plan.start,end:plan.rows.at(-1)?.day??null,count:plan.rows.length,time:'08:00',historyScanSeen:plan.history.length,skipped:plan.skipped,first:plan.rows[0]?{id:plan.rows[0].id,postId:plan.rows[0].postId,versionId:plan.rows[0].versionId,title:plan.rows[0].title,url:plan.rows[0].metadata.wordpress.url,captionSha256:hash(plan.rows[0].caption),imageSha256:plan.rows[0].checksum}:null,metaPosts:0};
 }
-export async function runWordPressSync(env,transport=fetch){
+export async function verifyWordPressWorkflow(env,transport=fetch){
  assert(trustedRunnerContext(env)&&env.PRODUCTION_WORDPRESS_ENABLED==='true','WORDPRESS_TRUSTED_WORKFLOW_REQUIRED');
  const run=await transport('https://api.github.com/repos/johntroger/nttu-digital-economics-publisher/actions/runs/'+env.GITHUB_RUN_ID,{headers:{Authorization:'Bearer '+env.GITHUB_TOKEN,Accept:'application/vnd.github+json'},redirect:'error',signal:AbortSignal.timeout(15000)});assert(run.ok);const identity=await run.json();assert(identity.head_sha===env.GITHUB_SHA&&identity.path==='.github/workflows/production-runner.yml'&&identity.event==='workflow_dispatch'&&identity.status==='in_progress');
- const db=cloudDatabase(env.CLOUDFLARE_API_TOKEN,transport);const posts=await catalogue(transport),history=await facebookSourceHistory(posts,env,transport);const plan=await prepareWordPress(db,{transport,history});return applyWordPress(db,plan);
+}
+export async function runWordPressSync(env,transport=fetch){
+ await verifyWordPressWorkflow(env,transport);
+ const db=cloudDatabase(env.CLOUDFLARE_API_TOKEN,transport);const posts=await catalogue(transport),history=await facebookSourceHistory(posts,env,transport);const plan=await prepareWordPress(db,{transport,history,posts});return applyWordPress(db,plan);
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  const timer=setTimeout(()=>{console.error('WORDPRESS_SYNC_TIMEOUT');process.exit(1);},110000);

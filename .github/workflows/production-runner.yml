@@ -6,6 +6,14 @@ on:
         description: Execute the separately approved one-time P01 test
         type: boolean
         default: false
+      wordpress_sync_only:
+        description: Prepare the approved WordPress source without publishing Facebook
+        type: boolean
+        default: false
+      wordpress_test:
+        description: Execute exactly one separately approved WordPress sample
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -16,7 +24,7 @@ jobs:
   run:
     if: github.repository == 'johntroger/nttu-digital-economics-publisher' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.workflow_ref == 'johntroger/nttu-digital-economics-publisher/.github/workflows/production-runner.yml@refs/heads/main' && vars.PRODUCTION_ACTIONS_ENABLED == 'true' && vars.PRODUCTION_RUNNER_RELEASE == github.sha
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 7
     environment: production-runner
     env:
       ACTIONS_COST_MODE: verified-public-standard
@@ -42,12 +50,37 @@ jobs:
           META_APP_SECRET: ${{ secrets.PRODUCTION_META_APP_SECRET }}
           META_PAGE_ACCESS_TOKEN: ${{ secrets.PRODUCTION_META_PAGE_ACCESS_TOKEN }}
       - name: Read quota, execute one fenced cycle and record completion
+        if: '!inputs.wordpress_sync_only && !inputs.wordpress_test'
         run: node scripts/run-clean.mjs script scripts/production-runner-live.mjs
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PRODUCTION_ACTIONS_ENABLED: ${{ vars.PRODUCTION_ACTIONS_ENABLED }}
           PRODUCTION_RUNNER_RELEASE: ${{ vars.PRODUCTION_RUNNER_RELEASE }}
           PRODUCTION_RUNNER_TOKEN: ${{ secrets.PRODUCTION_RUNNER_TOKEN }}
+          META_APP_SECRET: ${{ secrets.PRODUCTION_META_APP_SECRET }}
+          META_PAGE_ACCESS_TOKEN: ${{ secrets.PRODUCTION_META_PAGE_ACCESS_TOKEN }}
+      - name: Publish the single owner-approved WordPress sample
+        if: inputs.wordpress_test && !inputs.single_test && !inputs.wordpress_sync_only && vars.PRODUCTION_WORDPRESS_ENABLED == 'true'
+        run: node scripts/run-clean.mjs script scripts/fba-wordpress-single-test.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PRODUCTION_ACTIONS_ENABLED: ${{ vars.PRODUCTION_ACTIONS_ENABLED }}
+          PRODUCTION_RUNNER_RELEASE: ${{ vars.PRODUCTION_RUNNER_RELEASE }}
+          PRODUCTION_WORDPRESS_ENABLED: ${{ vars.PRODUCTION_WORDPRESS_ENABLED }}
+          PRODUCTION_WORDPRESS_TEST_APPROVAL: ${{ vars.PRODUCTION_WORDPRESS_TEST_APPROVAL }}
+          PRODUCTION_RUNNER_TOKEN: ${{ secrets.PRODUCTION_RUNNER_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          META_APP_SECRET: ${{ secrets.PRODUCTION_META_APP_SECRET }}
+          META_PAGE_ACCESS_TOKEN: ${{ secrets.PRODUCTION_META_PAGE_ACCESS_TOKEN }}
+      - name: Refresh upcoming slots from the approved WordPress category
+        if: success() && !inputs.single_test && vars.PRODUCTION_WORDPRESS_ENABLED == 'true'
+        run: node scripts/run-clean.mjs script scripts/fba-wordpress-sync.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PRODUCTION_ACTIONS_ENABLED: ${{ vars.PRODUCTION_ACTIONS_ENABLED }}
+          PRODUCTION_RUNNER_RELEASE: ${{ vars.PRODUCTION_RUNNER_RELEASE }}
+          PRODUCTION_WORDPRESS_ENABLED: ${{ vars.PRODUCTION_WORDPRESS_ENABLED }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           META_APP_SECRET: ${{ secrets.PRODUCTION_META_APP_SECRET }}
           META_PAGE_ACCESS_TOKEN: ${{ secrets.PRODUCTION_META_PAGE_ACCESS_TOKEN }}
       - name: Close the one-time test even after failure

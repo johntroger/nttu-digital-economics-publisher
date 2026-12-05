@@ -6,11 +6,16 @@ import {prepareWordPress,applyWordPress,sourceSnapshot,wordPressStatements,faceb
 import {plainHTML,buildWordPressItem} from '../scripts/fba-wordpress-source.mjs';
 import {wordpressImageKey,wordpressImageFromKey,wordpressSourceDefinition,wordpressImageBody} from '../src/domain/wordpress.ts';
 import {approvedProductionItems} from '../src/production/preview.ts';
+import {publishWordPressSample,WORDPRESS_TEST_ID} from '../scripts/fba-wordpress-single-test.mjs';
+import {WORDPRESS_AUTHORIZATION} from '../src/domain/wordpress.ts';
+import {hash,PAGE} from '../scripts/fba-wordpress-source.mjs';
+import {runSimulatedActionsRunner} from '../scripts/production-actions-runner.mjs';
 
 function database(db){return {async batch(statements){db.exec('BEGIN IMMEDIATE');try{const results=statements.map(({sql,params=[]})=>{const s=db.prepare(sql);return {success:true,results:s.columns().length?s.all(...params):(s.run(...params),[])};});db.exec('COMMIT');return results;}catch(e){db.exec('ROLLBACK');throw e;}}};}
 function feed(bytes,count=10){
  const posts=Array.from({length:count},(_,i)=>({id:200-i,status:'publish',categories:[214],date_gmt:'2026-10-07T'+String(20-i).padStart(2,'0')+':00:00',modified_gmt:'2026-10-07T20:00:00',link:'https://fba.ntt.edu.vn/kinh-te-so/bai-'+(200-i)+'/',title:{rendered:'Bài '+(200-i)+' &amp; dữ liệu'},excerpt:{rendered:'<p>Đoạn giới thiệu nguyên gốc của khoa về dữ liệu và việc học ngành Kinh tế số.</p>'},featured_media:300-i}));
  const transport=async input=>{const u=new URL(input);if(u.pathname.endsWith('/posts'))return Response.json(posts);
+  if(/\/posts\/\d+$/.test(u.pathname))return Response.json(posts.find(p=>p.id===Number(u.pathname.split('/').at(-1))));
   if(u.pathname.includes('/media/')){const id=Number(u.pathname.split('/').at(-1));return Response.json({id,mime_type:'image/png',source_url:'https://fba.ntt.edu.vn/wp-content/uploads/2026/11/'+id+'.png'});}
   if(u.pathname.includes('/uploads/'))return new Response(bytes,{headers:{'content-type':'image/png','content-length':String(bytes.length)}});
   throw Error('Unexpected network origin '+u.origin);
@@ -21,6 +26,39 @@ test('Missing HTTP content length is streamed with a strict byte bound, never tr
  await assert.rejects(new Response(wordpressImageBody(new Response(new Uint8Array([1,2,3,4])),3)).arrayBuffer());
  await assert.rejects(new Response(wordpressImageBody(new Response(new Uint8Array([1,2])),3)).arrayBuffer());
  assert.throws(()=>wordpressImageBody(new Response(new Uint8Array([1]),{headers:{'content-length':'9'}}),1));
+});
+
+async function sampleFixture(f){
+ const db=database(f.db),mock=feed(f.imageBytes.get('P01'));const plan=await prepareWordPress(db,{transport:mock.transport,now:LIVE_TEST_TIME});await applyWordPress(db,plan);const row=plan.rows[0];
+ const approval={id:WORDPRESS_TEST_ID,authorization:WORDPRESS_AUTHORIZATION,pageId:PAGE,maxPosts:1,release:f.env.RELEASE_SHA,expiresAt:LIVE_TEST_TIME+600000,wordpressId:row.id,versionId:row.versionId,captionSha256:hash(row.caption),imageSha256:row.checksum};
+ let sends=0;const provider={async verify(){return {verified:true,fingerprint:f.db.prepare('SELECT connection_hash FROM production_publisher_config').get().connection_hash};},async dispatch(){sends++;return {kind:'unknown',remoteId:'817593604765443_1234567890123456'};},async reconcile(request,remoteId){return {kind:'confirmed',remoteId,confirmedAt:LIVE_TEST_TIME,attemptId:request.attemptId,pageId:PAGE,captionHash:hash(request.caption),checksum:request.checksum};}};
+ const transport=async(input,init)=>new URL(input).origin==='https://graph.facebook.com'?(assert.equal(init.method,'GET'),Response.json({data:[]})):mock.transport(input,init);
+ return {db,approval,release:f.env.RELEASE_SHA,client:{provider,env:{META_APP_SECRET:'fake-secret',META_PAGE_ACCESS_TOKEN:'fake-token'}},transport,clock:()=>LIVE_TEST_TIME,sends:()=>sends,row};
+}
+test('One separately approved sample can follow the daily post without altering the daily ledger; replay never sends again',async()=>{
+ const f=await runnerFixture();try{
+  assert.equal((await runSimulatedActionsRunner(f.options)).state,'confirmed');
+  const s=await sampleFixture(f),before=f.db.prepare('SELECT * FROM production_publisher_usage').all();
+  const result=await publishWordPressSample(s);assert.equal(result.state,'confirmed');assert.equal(s.sends(),1);assert.deepEqual(f.db.prepare('SELECT * FROM production_publisher_usage').all(),before);
+  assert.equal((await publishWordPressSample(s)).remoteId,result.remoteId);assert.equal(s.sends(),1);
+  assert.equal(f.db.prepare('SELECT enabled FROM production_publisher_config').get().enabled,1);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM production_send_permits WHERE version_id=? AND revoked=0').get(s.row.versionId).n,0);
+ }finally{await f.dispose();}
+});
+test('A lost response after a sample POST leaves a durable fence; recovery uses GET only and restores its own pause',async()=>{
+ const f=await runnerFixture();try{
+  const s=await sampleFixture(f),db=s.db;let lost=true;s.db={async batch(q){const r=await db.batch(q);if(lost&&q.some(x=>x.params?.[0]?.endsWith?.(':response'))){lost=false;throw Error('lost hint acknowledgement');}return r;}};
+  await assert.rejects(publishWordPressSample(s));assert.equal(s.sends(),1);assert.equal(f.db.prepare('SELECT enabled FROM production_publisher_config').get().enabled,0);
+  assert.equal((await publishWordPressSample(s)).state,'confirmed');assert.equal(s.sends(),1);assert.equal(f.db.prepare('SELECT enabled FROM production_publisher_config').get().enabled,1);
+ }finally{await f.dispose();}
+});
+test('Unknown sample without a remote hint stays locked and never repeats POST',async()=>{
+ const f=await runnerFixture();try{
+  const s=await sampleFixture(f);s.client.provider.dispatch=async()=>({kind:'unknown'});
+  await assert.rejects(publishWordPressSample(s),/WORDPRESS_TEST_UNKNOWN_NO_REPOST/);
+  assert.equal(f.db.prepare('SELECT enabled FROM production_publisher_config').get().enabled,0);
+  await assert.rejects(publishWordPressSample(s),/WORDPRESS_TEST_UNKNOWN_NO_REPOST/);
+ }finally{await f.dispose();}
 });
 
 test('WordPress source copies text, pins the original PNG, and denies other origins or authorization',async()=>{
