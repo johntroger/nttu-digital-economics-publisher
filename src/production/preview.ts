@@ -3,6 +3,7 @@ import {productionState,assertProductionEnvironment,assertProductionState,PRODUC
 import {composeCaption,FOOTER_VERSION} from '../domain/footer.ts';
 import {businessDate,scheduledInstant,POLICY} from '../domain/policy.ts';
 import {SOURCE_REGISTRY} from '../cloud/source-registry.ts';
+import {wordpressSourceDefinition} from '../domain/wordpress.ts';
 import {PUBLISHER_RESOURCES,assertPublisherBoundary} from './publisher-boundary.ts';
 import {digest,readSnapshot,readSnapshotStatement,readCursor,initialCursor,signCursor} from './read-pages.ts';
 type Row=Record<string,any>;
@@ -87,7 +88,8 @@ export async function projectApprovalRows(now:number,readMode:'parallel'|'batch'
   const linked=sources.filter(s=>s.version_id===p.version_id).sort((a,b)=>compareIds(String(a.id),String(b.id))||String(a.ref_json).localeCompare(String(b.ref_json)));
   if(!Array.isArray(refs)||!refs.length||!Array.isArray(receipt)||linked.length!==refs.length||receipt.length!==refs.length)reasons.push('SOURCES_MISSING');
   else for(const ref of refs){
-   const def=SOURCE_REGISTRY.find(s=>s.id===ref.id),source=linked.find(s=>same(parse(s.ref_json),ref)),r=receipt.find((s:Row)=>s.id===ref.id);
+   const wp=wordpressSourceDefinition(meta);
+   const def=SOURCE_REGISTRY.find(s=>s.id===ref.id)??(wp?.id===ref.id?wp:undefined),source=linked.find(s=>same(parse(s.ref_json),ref)),r=receipt.find((s:Row)=>s.id===ref.id);
    if(!def||!source||!r||source.revision!==def.sha256||source.authority!==def.authority||r.revision!==def.sha256||r.authority!==def.authority
      ||!same({...ref,title:def.name,revision:def.sha256,authority:def.authority},r)||source.status!=='verified'
      ||!Number.isFinite(Date.parse(source.reviewed_at))||Date.parse(source.reviewed_at)>Date.parse(p.checked_at)||!future(source.review_due_at,now)

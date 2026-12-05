@@ -2,6 +2,7 @@ import type { CloudBindings } from './runtime.ts';
 import type { OwnerSession } from './auth.ts';
 import { readStatus } from './runtime.ts';
 import { CatalogError } from './catalog.ts';
+import {wordpressImageFromKey} from '../domain/wordpress.ts';
 type Row = Record<string, unknown>;
 const MAX_TOTAL = 100 * 1024 * 1024, MAX_FILES = 256;
 export const MAX_UPLOAD = 12 * 1024 * 1024;
@@ -76,6 +77,16 @@ export function validateFile(input: unknown,bytes:Uint8Array) {
   return {kind:String(kind),contentType:type,filename:name.trim(),sourceKey:source as string|null,...dimensions};
 }
 export async function verifiedBytes(env:CloudBindings,row:Row) {
+  const wordpress=wordpressImageFromKey(row.storage_key,row.checksum);
+  if(wordpress){
+    const response=await fetch(wordpress,{redirect:'error',signal:AbortSignal.timeout(15000)});
+    const declared=response.headers.get('content-length');
+    if(!response.ok||(declared!==null&&Number(declared)!==row.size_bytes)||Number(row.size_bytes)>5242880)throw new CatalogError('FILE_INTEGRITY_FAILED',409);
+    const reader=response.body?.getReader();if(!reader)throw new CatalogError('FILE_INTEGRITY_FAILED',409);
+    const parts:Uint8Array[]=[];let length=0;while(true){const p=await reader.read();if(p.done)break;length+=p.value.length;if(length>Number(row.size_bytes)){await reader.cancel();throw new CatalogError('FILE_INTEGRITY_FAILED',409);}parts.push(p.value);}
+    const bytes=new Uint8Array(length);let offset=0;for(const p of parts){bytes.set(p,offset);offset+=p.length;}
+    if(length!==row.size_bytes||await checksum(bytes)!==row.checksum)throw new CatalogError('FILE_INTEGRITY_FAILED',409);return bytes;
+  }
   if(!env.MEDIA)throw new CatalogError('STORAGE_NOT_CONFIGURED',503);
   const object=await env.MEDIA.get(String(row.storage_key));
   if(!object||object.size!==row.size_bytes||object.size>MAX_UPLOAD)throw new CatalogError('FILE_INTEGRITY_FAILED',409);

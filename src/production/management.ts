@@ -5,7 +5,7 @@ import {verifiedBytes} from '../cloud/storage.ts';
 import {productionMetaStatus} from './meta.ts';
 import {operationsStatus} from './operations.ts';
 import {digest,readSnapshot,readCursor,initialCursor,signCursor} from './read-pages.ts';
-export interface ManagementBindings extends CloudBindings { PRODUCTION_PUBLISH_TIME?:string; PRODUCTION_DATABASE_ID?:string; PRODUCTION_ASSET_BUCKET?:string; PRODUCTION_MONITOR_TOKEN?:string; PRODUCTION_TRIGGER_TOKEN?:string; PRODUCTION_PUBLISHER_ENABLED?:string; PRODUCTION_PUBLISHER_TOKEN?:string; PRODUCTION_RUNNER_ENABLED?:string; PRODUCTION_RUNNER_TOKEN?:string; RUNNER_ORIGIN?:string }
+export interface ManagementBindings extends CloudBindings { PRODUCTION_PUBLISH_TIME?:string; PRODUCTION_WORDPRESS_ENABLED?:string; PRODUCTION_DATABASE_ID?:string; PRODUCTION_ASSET_BUCKET?:string; PRODUCTION_MONITOR_TOKEN?:string; PRODUCTION_TRIGGER_TOKEN?:string; PRODUCTION_PUBLISHER_ENABLED?:string; PRODUCTION_PUBLISHER_TOKEN?:string; PRODUCTION_RUNNER_ENABLED?:string; PRODUCTION_RUNNER_TOKEN?:string; RUNNER_ORIGIN?:string }
 type Row=Record<string,unknown>;
 export function assertProductionEnvironment(env:ManagementBindings) {
   if(env.APP_ENV!=='production'||env.INTEGRATION_MODE!=='management'||env.DAILY_PUBLISHING_ENABLED!=='false'

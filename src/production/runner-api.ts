@@ -11,6 +11,7 @@ import {finalizePublisherEvidence} from './publisher-live.ts';
 import type {PublicationResult} from './publisher-provider.ts';
 import {businessDate,scheduledInstant} from '../domain/policy.ts';
 import {runnerStock} from './runner-stock.ts';
+import {wordpressImageFromKey,wordpressImageBody} from '../domain/wordpress.ts';
 
 export interface RunnerBindings extends ManagementBindings {PRODUCTION_RUNNER_ENABLED?:string;PRODUCTION_RUNNER_TOKEN?:string}
 type Row=Record<string,any>;type Value=string|number|null;
@@ -125,6 +126,12 @@ async function route(r:Request,e:RunnerBindings,b:Row,n:number,state:Row,loadedJ
   }
  }
  if(path==='/runner/image'){
+  const wordpress=wordpressImageFromKey(j.storage_key,j.checksum);
+  if(wordpress){
+   if(e.PRODUCTION_WORDPRESS_ENABLED!=='true')fail('RUNNER_WORDPRESS_DISABLED');
+   const file=await fetch(wordpress,{redirect:'error',signal:AbortSignal.timeout(15000)});
+   return new Response(wordpressImageBody(file,j.size_bytes),{headers:{...JSON_HEADERS,'Content-Type':'image/png','Content-Length':String(j.size_bytes),'X-Image-Checksum':j.checksum}});
+  }
   const file=await e.MEDIA!.get(j.storage_key);if(!file||file.size!==j.size_bytes||file.size<1||file.size>5242880)fail('RUNNER_FILE_INVALID');
   return new Response(file.body??await file.arrayBuffer(),{headers:{...JSON_HEADERS,'Content-Type':'image/png','Content-Length':String(file.size),'X-Image-Checksum':j.checksum}});
  }
