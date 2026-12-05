@@ -186,9 +186,10 @@ test('F6 rollout proposal and workflow cannot deploy, schedule or open either se
  assert.ok(!c.credentials.runner.some(x=>x.startsWith('META_')||x.startsWith('GOOGLE_')));
  const workflow=readFileSync('.github/workflows/production-runner.yml','utf8');assert.ok(!workflow.includes('schedule:'));
  const dispatch=workflow.slice(workflow.indexOf('  workflow_dispatch:'),workflow.indexOf('permissions:'));
- assert.deepEqual([...dispatch.matchAll(/^      ([a-z_]+):$/gm)].map(m=>m[1]),['single_test']);
+ assert.deepEqual([...dispatch.matchAll(/^      ([a-z_]+):$/gm)].map(m=>m[1]),['single_test','wordpress_sync_only','wordpress_test']);
  assert.match(dispatch,/type: boolean\s+default: false/);assert.ok(!/type: (string|choice)|ref:|page:|version:|time:/.test(dispatch));
- assert.match(workflow,/vars.PRODUCTION_RUNNER_RELEASE == github.sha/);assert.match(workflow,/environment: production-runner/);assert.match(workflow,/timeout-minutes: 5/);
+ assert.match(workflow,/vars.PRODUCTION_RUNNER_RELEASE == github.sha/);assert.match(workflow,/environment: production-runner/);assert.match(workflow,/timeout-minutes: 7/);
+ assert.match(workflow,/vars.PRODUCTION_WORDPRESS_ENABLED == 'true'/);assert.match(workflow,/PRODUCTION_WORDPRESS_TEST_APPROVAL/);assert.match(workflow,/inputs.wordpress_test && !inputs.single_test && !inputs.wordpress_sync_only/);
 });
 test('F6 Node monitor uses only status and Meta GET, and reports the fresh state after verification',async()=>{
  const f=await runnerFixture({graphHook:async(url,req,{db})=>{assert.equal(req.method,'GET');if(url.pathname.endsWith('/me'))db.exec("UPDATE application_state SET paused_by_user=1,operation_generation=operation_generation+1");}});try{
