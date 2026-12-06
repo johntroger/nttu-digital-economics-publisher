@@ -5,6 +5,7 @@ import {readRunnerQuota,readRunnerPolicy,githubJSON,REPOSITORY} from './producti
 import {ProductionMetaPublisher,PRODUCTION_PAGE} from '../src/production/publisher-provider.ts';
 export const LIVE_RUNNER_ORIGIN='https://nttu-publisher-runner.nttu-kts-johntroger.workers.dev';
 export const LIVE_WORKFLOW='.github/workflows/production-runner.yml';
+export const runnerResultFailed=state=>['runner_failed','quota_blocked','needs_reconciliation','unknown','held_or_closed','claim_lost'].includes(state);
 export function trustedRunnerContext(env){
  return env.PRODUCTION_ACTIONS_ENABLED==='true'&&env.GITHUB_ACTIONS==='true'&&env.GITHUB_REPOSITORY===REPOSITORY&&env.GITHUB_EVENT_NAME==='workflow_dispatch'&&env.GITHUB_REF==='refs/heads/main'&&env.GITHUB_WORKFLOW_REF===REPOSITORY+'/'+LIVE_WORKFLOW+'@refs/heads/main'&&/^[a-f0-9]{40}$/.test(env.PRODUCTION_RUNNER_RELEASE??'')&&env.GITHUB_SHA===env.PRODUCTION_RUNNER_RELEASE&&/^[1-9][0-9]{0,19}$/.test(env.GITHUB_RUN_ID??'');
 }
@@ -43,10 +44,10 @@ export async function runProductionActions(env,{transport=fetch,now=Date.now()}=
   // Recovery must precede stock. A failed stock scan never erases intent.
   const result=await runRunnerProtocol(client,{quotaAllowed:true,expectedRelease:env.PRODUCTION_RUNNER_RELEASE,maxMs:Math.max(1,180000-Math.ceil(performance.now()-began))});
   if(performance.now()-began>=180000)throw Error('RUNNER_TIME_BUDGET');
-  if(!['needs_reconciliation','unknown','held_or_closed'].includes(result.state))await scanRunnerStock(client,{expectedRelease:env.PRODUCTION_RUNNER_RELEASE,maxMs:Math.max(1,180000-(performance.now()-began))});
+  if(!['needs_reconciliation','unknown','held_or_closed','claim_lost'].includes(result.state))await scanRunnerStock(client,{expectedRelease:env.PRODUCTION_RUNNER_RELEASE,maxMs:Math.max(1,180000-(performance.now()-began))});
   const after=await client.call('/runner/status');if(after.release!==env.PRODUCTION_RUNNER_RELEASE)throw Error('RUNNER_RELEASE_CHANGED');
-  const unresolved=['needs_reconciliation','unknown','held_or_closed'].includes(result.state);
-  await client.call('/runner/heartbeat',{runId:env.GITHUB_RUN_ID,state:unresolved?'needs_reconciliation':'completed'});
+  const unresolved=['needs_reconciliation','unknown','held_or_closed','claim_lost'].includes(result.state);
+  await client.call('/runner/heartbeat',{runId:env.GITHUB_RUN_ID,state:result.state==='claim_lost'?'failed':unresolved?'needs_reconciliation':'completed'});
   return {state:result.state,dispatches:result.mockPosts,paused:after.paused,generation:after.generation,runnerMs:Math.ceil(performance.now()-began)};
  }catch{
   if(client)try{await client.call('/runner/heartbeat',{runId:env.GITHUB_RUN_ID,state:'failed'});}catch{}
@@ -56,5 +57,5 @@ export async function runProductionActions(env,{transport=fetch,now=Date.now()}=
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  // The process timeout is below the workflow's five-minute billed reservation.
  const timer=setTimeout(()=>{console.error('RUNNER_PROCESS_TIMEOUT');process.exit(1);},210000);
- try{const r=await runProductionActions(process.env);console.log(JSON.stringify(r));if(['runner_failed','quota_blocked','needs_reconciliation','unknown','held_or_closed'].includes(r.state))process.exitCode=1;}finally{clearTimeout(timer);}
+ try{const r=await runProductionActions(process.env);console.log(JSON.stringify(r));if(runnerResultFailed(r.state))process.exitCode=1;}finally{clearTimeout(timer);}
 }

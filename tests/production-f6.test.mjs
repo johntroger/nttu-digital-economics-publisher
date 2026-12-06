@@ -13,7 +13,7 @@ import {RUNNER_ORIGIN} from '../src/production/runner-boundary.ts';
 import {simulatedClient} from '../scripts/production-actions-runner.mjs';
 import {scanRunnerStock} from '../scripts/production-runner-stock.mjs';
 import {quotaDecision,readRunnerQuota} from '../scripts/production-runner-quota.mjs';
-import {runProductionActions,trustedRunnerContext,LIVE_RUNNER_ORIGIN,LIVE_WORKFLOW} from '../scripts/production-runner-live.mjs';
+import {runProductionActions,trustedRunnerContext,LIVE_RUNNER_ORIGIN,LIVE_WORKFLOW,runnerResultFailed} from '../scripts/production-runner-live.mjs';
 import {closedF6Configuration} from '../scripts/production-f6-config.mjs';
 import {monitorRunner} from '../scripts/production-runner-monitor.mjs';
 import {readFileSync} from 'node:fs';
@@ -137,6 +137,15 @@ test('F6 fixed-origin live wrapper completes a mock publication, stock and heart
   assert.equal(f.db.prepare('SELECT state FROM production_publisher_runtime').get().state,'runner_completed');
   assert.equal(f.db.prepare('SELECT remaining FROM production_publisher_stock_scan').get().remaining,39);
   assert.equal((await runProductionActions(trustedEnv(f),{transport:liveMock(f),now:quotaNow})).state,'day_complete');assert.equal(f.postCount(),1);
+ }finally{await f.dispose();}
+});
+
+test('A lost claim is an operational failure, not a completed heartbeat or successful stock cycle',async()=>{
+ const f=await runnerFixture();try{
+  const normal=liveMock(f);let stockCalls=0;
+  const transport=async(input,init)=>{const u=new URL(String(input));if(u.origin===LIVE_RUNNER_ORIGIN&&u.pathname==='/runner/claim')return Response.json({state:'claim_lost'});if(u.pathname.startsWith('/runner/stock-'))stockCalls++;return normal(input,init);};
+  const result=await runProductionActions(trustedEnv(f),{transport,now:quotaNow});assert.equal(result.state,'claim_lost');assert.equal(result.dispatches,0);assert.equal(stockCalls,0);assert.equal(f.postCount(),0);assert.equal(f.db.prepare('SELECT state FROM production_publisher_runtime').get().state,'runner_failed');
+  assert.equal(runnerResultFailed(result.state),true);assert.equal(runnerResultFailed('confirmed'),false);
  }finally{await f.dispose();}
 });
 

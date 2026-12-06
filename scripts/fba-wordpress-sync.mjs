@@ -42,7 +42,7 @@ export async function prepareWordPress(db,{transport=fetch,now=Date.now(),histor
  const posts=providedPosts??await catalogue(transport);assert(posts.length,'WORDPRESS_EMPTY_CATALOGUE');
  const seen=new Set([...history,...before.seen.map(x=>Number(x.batch_id.split(':')[1])),...reserved.map(x=>JSON.parse(x.fingerprint).wordpressId)]);
  const used=new Set(before.usage.map(x=>x.post));
- const heldToday=new Set(before.permits.filter(x=>x.business_date<=today).map(x=>x.post_id));
+ const heldToday=new Set(before.permits.filter(x=>x.business_date===today&&x.expires_at>now).map(x=>x.post_id));
  for(const p of posts)if(before.usage.some(x=>x.caption.includes(p.link)))seen.add(p.id);
  const rows=[],skipped=[];const began=performance.now();let tried=0;
  for(const post of posts){
@@ -55,6 +55,9 @@ export async function prepareWordPress(db,{transport=fetch,now=Date.now(),histor
    const downloaded=await boundedFetch(media.source_url,5242880,transport);const image=downloaded.bytes;
    const declared=downloaded.headers.get('content-length');if(declared!==null)assert.equal(Number(declared),image.length,'WORDPRESS_IMAGE_LENGTH_INVALID');
    const item=buildWordPressItem(post,media,image,now);
+   // New receipt generation repairs prior versions invalidated by no-op edits.
+   // Its identity stays stable on later syncs of the same source bytes.
+   item.versionId+=':receipt-v2';
    const oldFile=before.library.find(x=>x.kind==='image'&&x.checksum===item.checksum&&x.state==='complete');
    item.libraryId=oldFile?.id??'wp-'+item.checksum;item.asset='library-'+item.libraryId;item.existingLibrary=!!oldFile;if(oldFile)item.storageKey=oldFile.storage_key;
    item.version=(before.versions.find(x=>x.post_id===item.postId)?.version??0)+1;
@@ -79,7 +82,9 @@ export function wordPressStatements(plan){
  add(`INSERT OR IGNORE INTO posts SELECT ${f('postId')},'fba-wordpress-214','WP-'||${f('id')},'D','scheduled',? FROM ${table} j`,stamp,json);
  // Version identity pins public source revision and original image bytes.
  add(`INSERT OR IGNORE INTO post_versions(id,post_id,version,body,caption_title,image_headline,image_points,image_description,primary_audience,metadata_json,asset_id,status) SELECT ${f('versionId')},${f('postId')},${f('version')},${f('body')},${f('title')},${f('title')},'[]','Original WordPress featured image','prospective_student',json_extract(j.value,'$.metadata'),${f('asset')},'needs_review' FROM ${table} j`,json);
- add(`INSERT INTO content_entries SELECT ${f('postId')},${f('versionId')},${f('title')},'Đọc bài gốc trên website Khoa QTKD',10000+CAST(j.key AS INTEGER),'caption' FROM ${table} j WHERE 1 ON CONFLICT(post_id) DO UPDATE SET active_version_id=excluded.active_version_id,concept=excluded.concept,stable_order=excluded.stable_order,stage='caption'`,json);
+ add(`INSERT INTO content_entries SELECT ${f('postId')},${f('versionId')},${f('title')},'Đọc bài gốc trên website Khoa QTKD',10000+CAST(j.key AS INTEGER),'caption' FROM ${table} j WHERE 1 ON CONFLICT(post_id) DO UPDATE SET active_version_id=excluded.active_version_id,concept=excluded.concept,angle=excluded.angle,stage='caption' WHERE content_entries.active_version_id IS NOT excluded.active_version_id OR content_entries.concept IS NOT excluded.concept OR content_entries.angle IS NOT excluded.angle OR content_entries.stage!='caption'`,json);
+ // Order-only changes must not fire entry_edit_revision and invalidate review.
+ add(`UPDATE content_entries SET stable_order=(SELECT 10000+CAST(j.key AS INTEGER) FROM ${table} j WHERE ${f('postId')}=content_entries.post_id) WHERE post_id IN(SELECT ${f('postId')} FROM ${table} j) AND stable_order!=(SELECT 10000+CAST(j.key AS INTEGER) FROM ${table} j WHERE ${f('postId')}=content_entries.post_id)`,json,json,json);
  add(`INSERT OR IGNORE INTO sources SELECT ${f('versionId')}||':source',${f('title')},json_extract(j.value,'$.metadata.wordpress.revision'),json_extract(j.value,'$.metadata.wordpress.url'),'user_confirmation','verified',?,NULL FROM ${table} j`,stamp,json);
  add(`INSERT OR IGNORE INTO version_sources SELECT ${f('versionId')},${f('versionId')}||':source',json_extract(j.value,'$.ref') FROM ${table} j`,json);
  add(`INSERT OR IGNORE INTO asset_bindings SELECT v.id,v.asset_id,v.check_version,${f('checksum')} FROM ${table} j JOIN post_versions v ON v.id=${f('versionId')}`,json);
@@ -100,6 +105,12 @@ export async function applyWordPress(db,plan){
  }
  const live=await select(db,'SELECT p.*,v.post_id FROM production_send_permits p JOIN post_versions v ON v.id=p.version_id WHERE p.revoked=0 AND p.business_date>=? ORDER BY p.business_date',[plan.start]);
  assert.equal(live.length,plan.rows.length);for(const row of plan.rows)assert(live.some(x=>x.version_id===row.versionId&&x.due_at===row.dueAt&&x.caption===row.caption&&x.checksum===row.checksum));
+ if(plan.rows.length){
+  const {approvedProductionItems}=await import('../src/production/preview.ts');
+  const env={DB:{prepare(sql){let params=[];return {bind(...p){params=p;return this;},spec(){return {sql,params};}};},batch(q){return db.batch(q.map(x=>x.spec()));}}};
+  const approved=await approvedProductionItems(env,Date.now(),plan.rows.map(x=>x.versionId),'batch');
+  assert(approved.length===plan.rows.length&&approved.every(x=>x.approvalValid),'WORDPRESS_SAVED_APPROVAL_INVALID');
+ }
  return {source:WORDPRESS_ORIGIN+'/category/kinh-te-so/',start:plan.start,end:plan.rows.at(-1)?.day??null,count:plan.rows.length,time:'08:00',historyScanSeen:plan.history.length,skipped:plan.skipped,first:plan.rows[0]?{id:plan.rows[0].id,postId:plan.rows[0].postId,versionId:plan.rows[0].versionId,title:plan.rows[0].title,url:plan.rows[0].metadata.wordpress.url,captionSha256:hash(plan.rows[0].caption),imageSha256:plan.rows[0].checksum}:null,metaPosts:0};
 }
 export async function verifyWordPressWorkflow(env,transport=fetch){

@@ -9,7 +9,7 @@ import {approvedProductionItems} from '../src/production/preview.ts';
 import {publishWordPressSample,WORDPRESS_TEST_ID} from '../scripts/fba-wordpress-single-test.mjs';
 import {WORDPRESS_AUTHORIZATION} from '../src/domain/wordpress.ts';
 import {hash,PAGE} from '../scripts/fba-wordpress-source.mjs';
-import {runSimulatedActionsRunner} from '../scripts/production-actions-runner.mjs';
+import {runSimulatedActionsRunner,runRunnerProtocol,simulatedClient} from '../scripts/production-actions-runner.mjs';
 
 function database(db){return {async batch(statements){db.exec('BEGIN IMMEDIATE');try{const results=statements.map(({sql,params=[]})=>{const s=db.prepare(sql);return {success:true,results:s.columns().length?s.all(...params):(s.run(...params),[])};});db.exec('COMMIT');return results;}catch(e){db.exec('ROLLBACK');throw e;}}};}
 function feed(bytes,count=10){
@@ -91,7 +91,17 @@ test('Future 08:00 WordPress slots replace old slots atomically; history, old as
   assert.equal(wp.length,7);assert(wp.every(x=>x.approvalValid),JSON.stringify(wp.map(x=>({id:x.postId,reasons:x.reasons}))));
   assert.deepEqual(f.db.prepare('PRAGMA foreign_key_check').all(),[]);
   const next=await prepareWordPress(db,{transport:mock.transport,now:LIVE_TEST_TIME,history:[]});assert(next.rows.every(x=>x.id!==200),'Seen source stays deduplicated after falling out of Meta feed');await applyWordPress(db,next);
-  assert.equal(f.db.prepare("SELECT count(*) n FROM posts WHERE batch_id='fba-wordpress-214'").get().n,7);assert.equal(f.db.prepare('SELECT count(*) n FROM production_send_permits WHERE revoked=0 AND business_date>=?').get(plan.start).n,7);
+  const replayed=await approvedProductionItems(env,LIVE_TEST_TIME,next.rows.map(x=>x.versionId),'batch');assert(replayed.every(x=>x.approvalValid),'Repeated sync must preserve every approval');
+  const versionsBefore=new Map(f.db.prepare("SELECT id,check_version FROM post_versions WHERE post_id LIKE 'fba-wordpress:%'").all().map(x=>[x.id,x.check_version]));
+  const reordered=await prepareWordPress(db,{transport:mock.transport,now:LIVE_TEST_TIME,history:[200,199]});await applyWordPress(db,reordered);
+  const reorderedProof=await approvedProductionItems(env,LIVE_TEST_TIME,reordered.rows.map(x=>x.versionId),'batch');assert(reorderedProof.every(x=>x.approvalValid));
+  for(const row of reordered.rows)if(versionsBefore.has(row.versionId))assert.equal(f.db.prepare('SELECT check_version FROM post_versions WHERE id=?').get(row.versionId).check_version,versionsBefore.get(row.versionId),'Order-only edits must not invalidate review');
+  f.env.PRODUCTION_PUBLISH_TIME='08:00';f.setTime(reordered.rows[0].dueAt);
+  const client=simulatedClient(f.options),originalProvider=client.provider;let sent=0;
+  client.provider={verify:n=>originalProvider.verify(n),async dispatch(){sent++;return {kind:'unknown',remoteId:'817593604765443_1234567890123456'};},async reconcile(request,remoteId){return {kind:'confirmed',remoteId,confirmedAt:reordered.rows[0].dueAt,attemptId:request.attemptId,pageId:PAGE,captionHash:hash(request.caption),checksum:request.checksum};}};
+  assert.equal((await runRunnerProtocol(client,{quotaAllowed:true})).state,'confirmed');assert.equal(sent,1);
+  assert.equal((await runRunnerProtocol(client,{quotaAllowed:true})).state,'day_complete');assert.equal(sent,1);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM posts WHERE batch_id='fba-wordpress-214'").get().n,8);assert.equal(f.db.prepare('SELECT count(*) n FROM production_send_permits WHERE revoked=0 AND business_date>=?').get(plan.start).n,7);
  }finally{await f.dispose();}
 });
 
