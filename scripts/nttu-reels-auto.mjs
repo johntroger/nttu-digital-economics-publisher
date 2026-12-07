@@ -100,7 +100,7 @@ export async function run(env,{transport=fetch,now=Date.now(),audit=false}={}){
     entry.postId=match.id;entry.state=isPublished?'published':'scheduled';
    }else throw Error('Reel needs reconciliation: episode '+entry.episode+' '+entry.state);
   }
-  const occupied=new Set(scheduled.map(p=>Number(p.scheduled_publish_time)*1000));
+  const occupied=new Set([...scheduled.map(p=>Number(p.scheduled_publish_time)*1000),...ledger.items.filter(i=>i.state==='scheduled').map(i=>i.dueAt)]);
   const available=selectCandidates(registry,ledger,[...scheduled,...published]);
   const targets=slots(now,occupied);
   if(audit)return {audit:true,remoteWrites:0,available:available.map(v=>v.episode),scheduled:scheduled.length,history:published.length,slots:targets.map(t=>new Date(t).toISOString())};
@@ -125,6 +125,13 @@ export async function run(env,{transport=fetch,now=Date.now(),audit=false}={}){
    entry.state='verifying';if(finish.post_id)entry.postId=PAGE+'_'+finish.post_id;await save();uploads++;
    let confirmed;
    for(let attempt=0;attempt<12;attempt++){
+    // Meta may expose the exact post before its scheduled_posts index catches
+    // up. Verify the returned ID directly instead of treating index lag as a
+    // failed upload. The journal still blocks any second upload of this video.
+    if(entry.postId){
+     const direct=await meta(entry.postId,{fields:'id,message,is_published,scheduled_publish_time'}).catch(()=>null);
+     if(direct?.id===entry.postId&&direct.is_published===false&&Number(direct.scheduled_publish_time)*1000===dueAt&&typeof direct.message==='string'&&hash(normal(direct.message))===v.captionSha256){confirmed=direct;break;}
+    }
     scheduled=await listing('scheduled_posts','id,message,scheduled_publish_time');
     const matches=scheduled.filter(p=>Number(p.scheduled_publish_time)*1000===dueAt&&typeof p.message==='string'&&hash(normal(p.message))===v.captionSha256);assert(matches.length<=1);
     if(matches.length===1){confirmed=matches[0];break;}

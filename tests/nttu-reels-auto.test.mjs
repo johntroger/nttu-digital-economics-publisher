@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {run,PAGE,REPO,ORIGIN,REGISTRY,hash,slots,validateRegistry} from '../scripts/nttu-reels-auto.mjs';
 const env={GITHUB_ACTIONS:'true',GITHUB_REPOSITORY:REPO,GITHUB_REF:'refs/heads/main',GITHUB_WORKFLOW_REF:REPO+'/.github/workflows/facebook-nttu-reels.yml@refs/heads/main',GITHUB_EVENT_NAME:'workflow_dispatch',RUNNER_ENVIRONMENT:'github-hosted',PRODUCTION_REELS_ENABLED:'true',META_PAGE_ACCESS_TOKEN:'mock',META_APP_SECRET:'mock',GITHUB_TOKEN:'mock',GITHUB_SHA:'a'.repeat(40),TELEGRAM_BOT_TOKEN:'mock',TELEGRAM_CHAT_ID:'1548618770'};
-function fixture({failStart=false,badBytes=false,failFinish=false}={}){
+function fixture({failStart=false,badBytes=false,failFinish=false,indexLag=false}={}){
  const bytes=new Map(),videos=Array.from({length:10},(_,i)=>{const episode=String(22+i),b=Buffer.from('approved video '+episode);const sha=hash(b);const v={episode,caption:'Approved NTTU caption for episode '+episode,videoSha256:sha,approval:'owner-approved-nttu-tiktok'};v.captionSha256=hash(v.caption);v.url=ORIGIN+'/tap-'+episode+'-'+sha+'.mp4';bytes.set(v.url,b);return v;});
  const registry={version:1,page:PAGE,source:'nttu-tiktok-approved',history:[],videos};
  const s={journal:null,scheduled:[],published:[],starts:0,uploads:0,alerts:0,writes:0};
@@ -21,8 +21,9 @@ function fixture({failStart=false,badBytes=false,failFinish=false}={}){
   assert.equal(u.hostname,'graph.facebook.com');
   if(method==='GET'){
    if(u.pathname.endsWith('/me'))return Response.json({id:PAGE});
-   if(u.pathname.endsWith('/scheduled_posts'))return Response.json({data:s.scheduled});
+   if(u.pathname.endsWith('/scheduled_posts'))return Response.json({data:indexLag?[]:s.scheduled});
    if(u.pathname.endsWith('/posts'))return Response.json({data:s.published});
+   const post=s.scheduled.find(p=>u.pathname.endsWith('/'+p.id));if(post)return Response.json({...post,is_published:false});
    throw Error('Unexpected Meta GET');
   }
   const f=init.body;
@@ -48,6 +49,11 @@ test('Seven evenings, arbitrary new episodes, repeat and publish reconciliation 
 test('Audit writes nothing; remotely scheduled and published captions are excluded',async()=>{
  const f=fixture();f.s.published.push({id:'old',message:f.registry.videos[0].caption});
  const r=await run(env,{...f,audit:true});assert.equal(r.available.length,9);assert.equal(f.s.writes,0);assert.equal(f.s.starts,0);assert.equal(f.s.alerts,0);
+});
+test('Direct post readback confirms schedule while the Meta schedule index is delayed',async()=>{
+ const f=fixture({indexLag:true});const r=await run(env,f);assert.equal(r.uploads,7);assert.equal(f.s.starts,7);
+ assert(JSON.parse(f.s.journal).items.every(i=>i.state==='scheduled'));
+ const again=await run(env,f);assert.equal(again.uploads,0);assert.equal(f.s.starts,7,'A stale index must not reopen occupied slots');
 });
 test('Unknown start blocks next run without a second POST',async()=>{
  const f=fixture({failStart:true});await assert.rejects(run(env,f));await assert.rejects(run(env,f),/reconciliation/);assert.equal(f.s.starts,1);assert.equal(f.s.uploads,0);assert.equal(f.s.alerts,1);
