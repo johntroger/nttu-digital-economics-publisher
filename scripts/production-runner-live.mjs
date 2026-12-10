@@ -48,7 +48,7 @@ export async function runProductionActions(env,{transport=fetch,now=Date.now()}=
   const after=await client.call('/runner/status');if(after.release!==env.PRODUCTION_RUNNER_RELEASE)throw Error('RUNNER_RELEASE_CHANGED');
   const unresolved=['needs_reconciliation','unknown','held_or_closed','claim_lost'].includes(result.state);
   await client.call('/runner/heartbeat',{runId:env.GITHUB_RUN_ID,state:result.state==='claim_lost'?'failed':unresolved?'needs_reconciliation':'completed'});
-  return {state:result.state,dispatches:result.mockPosts,paused:after.paused,generation:after.generation,runnerMs:Math.ceil(performance.now()-began)};
+  return {state:result.state,...(typeof result.reason==='string'?{reason:result.reason}:{}),dispatches:result.mockPosts,paused:after.paused,generation:after.generation,runnerMs:Math.ceil(performance.now()-began)};
  }catch{
   if(client)try{await client.call('/runner/heartbeat',{runId:env.GITHUB_RUN_ID,state:'failed'});}catch{}
   return {state:'runner_failed',needsReconciliation:true};
