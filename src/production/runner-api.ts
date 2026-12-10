@@ -82,6 +82,15 @@ async function claim(e:RunnerBindings,b:Row,n:number,state:Row,p:Row|undefined){
   const j=await job(e,state.active_job);
   if(['requested','unknown','confirmed'].includes(j.state))return answer(await recovery(e,j,n));
   if(!live(state))return answer({state:'closed'});
+  // A held/retry_wait job has no intent in flight (intent moves held->requested
+  // atomically), so it is safe to cancel. Without this, a job left from an
+  // earlier day or an earlier Worker release blocks every later claim forever.
+  const stale=j.day!==day(n)||j.release!==e.RELEASE_SHA&&j.expires_at<=n;
+  if(stale&&['held','retry_wait'].includes(String(j.state))){
+   await batch(e,[q(e,"UPDATE production_publisher_jobs SET state='cancelled',next_at=NULL WHERE id=? AND state IN ('held','retry_wait')",j.id),
+    q(e,"UPDATE production_publisher_config SET active_job=NULL WHERE id=1 AND active_job=? AND EXISTS(SELECT 1 FROM production_publisher_jobs WHERE id=? AND state='cancelled')",j.id,j.id)]);
+   return answer({state:'expired'});
+  }
   if(j.state==='retry_wait'){
    // Retry only an applied, explicit retryable response; never a lost POST.
    const retry=await first(e,"SELECT 1 ok FROM production_publisher_attempts t JOIN production_publisher_evidence ev ON ev.attempt=t.id WHERE t.job=? AND t.ordinal=? AND t.state='retryable' AND ev.applied=1 AND json_extract(ev.response,'$.kind')='retryable'",j.id,j.tries);
