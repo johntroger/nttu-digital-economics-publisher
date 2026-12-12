@@ -4,9 +4,16 @@ import {readFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {runnerFixture} from './helpers/production-runner-http.mjs';
 import {LIVE_TEST_TIME as now} from './helpers/production-live-fixture.mjs';
-import {runSimulatedActionsRunner as run,runSimulatedRunnerMonitor,simulatedClient} from '../scripts/production-actions-runner.mjs';
+import {runSimulatedActionsRunner as run,runSimulatedRunnerMonitor,simulatedClient,runRunnerProtocol} from '../scripts/production-actions-runner.mjs';
 import {productionMigrations} from '../scripts/production-management-prepare.mjs';
 const count=(f,table)=>f.db.prepare('SELECT count(*) n FROM '+table).get().n;
+test('Stale unsent cleanup is followed by a fresh claim in the same daily invocation',async()=>{
+ const f=await runnerFixture();try{
+  const client=simulatedClient(f.options),call=client.call.bind(client);let claims=0;
+  client.call=(path,...args)=>path==='/runner/claim'&&++claims<=2?Promise.resolve({state:'expired'}):call(path,...args);
+  const result=await runRunnerProtocol(client,f.options);assert.equal(result.state,'confirmed');assert.equal(f.postCount(),1);assert.equal(claims,3);
+ }finally{await f.dispose();}
+});
 test('F5 is opt-in, transactional and has a rollback guard; defaults do not add runner migration',async()=>{
  const f=await runnerFixture({open:false});try{assert.equal(productionMigrations(f.env.PRODUCTION_DATABASE_ID).length,14);assert.equal(productionMigrations(f.env.PRODUCTION_DATABASE_ID,{publisherRunner:true}).length,16);assert.equal((await run(f.options)).state,'closed');assert.equal(f.postCount(),0);f.db.exec('BEGIN');f.db.exec(readFileSync('cloud/production-publisher-runner-rollback.sql','utf8'));f.db.exec('COMMIT');assert.equal(count(f,'schema_migrations'),15);assert.equal(count(f,'posts'),40);}finally{await f.dispose();}
 });
@@ -124,6 +131,6 @@ test('F5 held lease takeover requires expiry; rollback blocks unresolved intent'
 });
 test('F5 stale held job from an earlier day or Worker release is cancelled instead of blocking claims',async()=>{
  const crash={hook:async stage=>{if(stage==='before_image')throw Error('SIMULATED_CRASH');}},active=f=>f.db.prepare('SELECT active_job FROM production_publisher_config WHERE id=1').get().active_job;
- const f=await runnerFixture();try{assert.equal((await run({...f.options,...crash})).state,'held_or_closed');f.setTime(now+86400000);assert.equal((await run(f.options)).state,'expired');assert.equal(active(f),null);assert.equal(f.db.prepare("SELECT count(*) n FROM production_publisher_jobs WHERE state='cancelled'").get().n,1);assert.equal(f.postCount(),0);}finally{await f.dispose();}
- const g=await runnerFixture();try{assert.equal((await run({...g.options,...crash})).state,'held_or_closed');g.env.RELEASE_SHA='f'.repeat(40);assert.equal((await run(g.options)).state,'leased');g.setTime(now+180001);assert.equal((await run(g.options)).state,'expired');assert.equal(active(g),null);assert.equal(g.postCount(),0);}finally{await g.dispose();}
+ const f=await runnerFixture();try{assert.equal((await run({...f.options,...crash})).state,'held_or_closed');f.setTime(now+86400000);assert.equal((await run(f.options)).state,'publication_approval_required');assert.equal(active(f),null);assert.equal(f.db.prepare("SELECT count(*) n FROM production_publisher_jobs WHERE state='cancelled'").get().n,1);assert.equal(f.postCount(),0);}finally{await f.dispose();}
+ const g=await runnerFixture();try{assert.equal((await run({...g.options,...crash})).state,'held_or_closed');g.env.RELEASE_SHA='f'.repeat(40);assert.equal((await run(g.options)).state,'leased');g.setTime(now+180001);assert.equal((await run(g.options)).state,'publication_approval_required');assert.equal(active(g),null);assert.equal(g.postCount(),0);}finally{await g.dispose();}
 });

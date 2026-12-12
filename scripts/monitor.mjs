@@ -8,7 +8,7 @@ export const PRODUCTION_MONITOR_SQL=`SELECT i.environment,a.paused_by_user,c.ena
  (SELECT count(*) FROM publications) publications
  FROM production_identity i JOIN application_state a ON a.environment=i.environment
  JOIN production_control c ON c.id=i.id JOIN production_operations o ON o.id=i.id JOIN production_http_trigger h ON h.id=i.id WHERE i.id=1`;
-export const PRODUCTION_DAILY_MONITOR_SQL=`SELECT i.environment,a.paused_by_user,c.enabled legacy_enabled,p.enabled,p.start_date,
+export const PRODUCTION_DAILY_MONITOR_SQL=`SELECT i.environment,a.paused_by_user,c.enabled legacy_enabled,p.enabled,p.start_date,p.connection_hash,
  (SELECT count(*) FROM schema_migrations) migration_count,
  (SELECT count(*) FROM production_publisher_usage WHERE day=?) published_today,
  (SELECT count(*) FROM production_publisher_jobs WHERE day=? AND state IN ('requested','unknown')) unresolved_today,
@@ -27,7 +27,7 @@ export function settings(env){
   return{...env,origin,target:'production'};
 }
 export function businessDay(now){return new Date(now+7*3600000).toISOString().slice(0,10);}
-const names={publisher:'Bộ đăng production có trạng thái khác cấu hình cửa đóng đã duyệt.',publisher_budget:'Bộ đăng vượt ngân sách truy vấn/thời gian hoặc lượt chạy bị lỗi.',worker:'Cloud chưa phản hồi hoặc nhận dạng không đúng.',status:'Không đọc được trạng thái riêng của cloud.',database:'Không đọc được dữ liệu vận hành D1.',heartbeat:'Nguồn kích hoạt vận hành chưa ghi heartbeat hoặc hoàn tất lượt xử lý mới trong hơn 20 phút.',config:'Cấu hình lịch và quyền bật lịch không khớp.',late:'Đã quá giờ đăng 20 phút nhưng chưa có bài được xác minh.',unknown:'Kết quả đăng hôm nay chưa rõ; cần đối soát, không đăng lại.',trigger_delay:'Yêu cầu từ lịch bên ngoài mất hơn 10 phút mới bắt đầu kiểm tra.',monitor_gap:'Bộ giám sát có khoảng trống kiểm tra trên 75 phút.',test:'Tin kiểm thử giám sát độc lập. Không thay đổi lịch hoặc đăng Facebook.'};
+const names={connection:'Dấu kết nối của bộ đăng không khớp token Meta đã xác minh; cần đồng bộ lại trước khi đăng.',publisher:'Bộ đăng production có trạng thái khác cấu hình cửa đóng đã duyệt.',publisher_budget:'Bộ đăng vượt ngân sách truy vấn/thời gian hoặc lượt chạy bị lỗi.',worker:'Cloud chưa phản hồi hoặc nhận dạng không đúng.',status:'Không đọc được trạng thái riêng của cloud.',database:'Không đọc được dữ liệu vận hành D1.',heartbeat:'Nguồn kích hoạt vận hành chưa ghi heartbeat hoặc hoàn tất lượt xử lý mới trong hơn 20 phút.',config:'Cấu hình lịch và quyền bật lịch không khớp.',late:'Đã quá giờ đăng 20 phút nhưng chưa có bài được xác minh.',unknown:'Kết quả đăng hôm nay chưa rõ; cần đối soát, không đăng lại.',trigger_delay:'Yêu cầu từ lịch bên ngoài mất hơn 10 phút mới bắt đầu kiểm tra.',monitor_gap:'Bộ giám sát có khoảng trống kiểm tra trên 75 phút.',test:'Tin kiểm thử giám sát độc lập. Không thay đổi lịch hoặc đăng Facebook.'};
 export function triggerInfo(config,now){
  const source=config.MONITOR_TRIGGER_SOURCE||'manual';if(!['manual','github-schedule','cron-job.org'].includes(source))throw Error('Monitor trigger source invalid');
  const stamp=config.MONITOR_TRIGGER_AT||'';if(source==='cron-job.org'&&!/^\d{10}$/.test(stamp))throw Error('External trigger timestamp required');
@@ -80,7 +80,7 @@ export function assessProduction(data,now){
  return{day:businessDay(now),codes:[...new Set(codes)],observed,operationsExpected:operationsExpected??'unconfirmed'};
 }
 export function assessProductionDaily({health,status,snapshot,metaProof,actionsEnabled},now){
- const codes=[],observed=['worker','status','database','config','publisher','late','unknown','heartbeat','meta','meta_expiring','meta_expired','telegram'],day=businessDay(now);
+ const codes=[],observed=['worker','status','database','config','publisher','late','unknown','heartbeat','meta','meta_expiring','meta_expired','telegram','connection'],day=businessDay(now);
  if(health?.environment!=='production'||health.phase!=='management'||! /^[a-f0-9]{40}$/.test(health.release??'')||health.publishingEnabled!==true||health.schedulerImplemented!==false||health.operationsSchedulerImplemented!==true)codes.push('worker');
  if(status?.environment!=='production'||status.databaseChecked!==true||status.schemaReady!==true||status.paused!==false||status.publishingEnabled!==true||status.release!==health?.release)codes.push('status');
  const p=status?.publisher,g=p?.gates;
@@ -97,6 +97,7 @@ export function assessProductionDaily({health,status,snapshot,metaProof,actionsE
  }
  const fresh=metaProof?.state==='verified_read_only'&&metaProof.readOnly===true&&metaProof.facebookPosts===0&&metaProof.workerWrites===0&&metaProof.configurationMatched===true&&metaProof.pageId==='817593604765443'&&metaProof.releaseSha===health?.release&&metaProof.releaseSha===status?.release&&Number.isSafeInteger(metaProof.checkedAt)&&metaProof.checkedAt<=now&&now-metaProof.checkedAt<120000;
  if(status?.metaConfigured!==true||status?.metaVerificationSource!=='node_required'||!fresh)codes.push('meta');
+ if(fresh&&snapshot?.connection_hash!==undefined&&snapshot.connection_hash!==status.metaConfigurationHash)codes.push('connection');
  if(fresh){const expiry=[metaProof.expires,metaProof.dataExpires].filter(x=>x!==null);if(expiry.some(x=>!Number.isSafeInteger(x)||x<=now))codes.push('meta_expired');else if(expiry.some(x=>x<=now+3*86400000))codes.push('meta_expiring');}
  if(status?.telegramConfigured!==true||status.notificationsBlocked>0)codes.push('telegram');
  return {day,codes:[...new Set(codes)],observed,scheduleExpected:'true'};

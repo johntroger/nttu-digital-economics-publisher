@@ -3,13 +3,19 @@ import assert from 'node:assert/strict';
 import {runnerFixture} from './helpers/production-runner-http.mjs';
 import {LIVE_TEST_TIME} from './helpers/production-live-fixture.mjs';
 import {prepareWordPress,applyWordPress,sourceSnapshot,wordPressStatements,facebookSourceHistory} from '../scripts/fba-wordpress-sync.mjs';
-import {plainHTML,buildWordPressItem} from '../scripts/fba-wordpress-source.mjs';
+import {plainHTML,buildWordPressItem,boundedFetch} from '../scripts/fba-wordpress-source.mjs';
 import {wordpressImageKey,wordpressImageFromKey,wordpressSourceDefinition,wordpressImageBody} from '../src/domain/wordpress.ts';
 import {approvedProductionItems} from '../src/production/preview.ts';
 import {publishWordPressSample,WORDPRESS_TEST_ID} from '../scripts/fba-wordpress-single-test.mjs';
 import {WORDPRESS_AUTHORIZATION} from '../src/domain/wordpress.ts';
 import {hash,PAGE} from '../scripts/fba-wordpress-source.mjs';
 import {runSimulatedActionsRunner,runRunnerProtocol,simulatedClient} from '../scripts/production-actions-runner.mjs';
+test('Read-only source fetch retries transient network/502 failures but never hides limits or permanent errors',async()=>{
+ let calls=0;const transport=async(input,init)=>{assert.equal(init.method,undefined);calls++;if(calls===1)throw new TypeError('fetch failed');if(calls===2)return new Response('',{status:502});return new Response('ok');};
+ assert.equal((await boundedFetch('https://fba.ntt.edu.vn/',10,transport)).bytes.toString(),'ok');assert.equal(calls,3);
+ let denied=0;await assert.rejects(boundedFetch('https://fba.ntt.edu.vn/',10,async()=>{denied++;return new Response('',{status:403});}),/403/);assert.equal(denied,1);
+ let oversized=0;await assert.rejects(boundedFetch('https://fba.ntt.edu.vn/',1,async()=>{oversized++;return new Response('large');}),/LIMIT/);assert.equal(oversized,1);
+});
 
 function database(db){return {async batch(statements){db.exec('BEGIN IMMEDIATE');try{const results=statements.map(({sql,params=[]})=>{const s=db.prepare(sql);return {success:true,results:s.columns().length?s.all(...params):(s.run(...params),[])};});db.exec('COMMIT');return results;}catch(e){db.exec('ROLLBACK');throw e;}}};}
 function feed(bytes,count=10){

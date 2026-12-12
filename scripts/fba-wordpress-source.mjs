@@ -14,7 +14,14 @@ export function plainHTML(html){
  }).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g,'').replace(/\s+/g,' ').trim();
 }
 export async function boundedFetch(url,limit,transport=fetch){
- const r=await transport(url,{redirect:'error',signal:AbortSignal.timeout(12000)});assert(r.ok,'WORDPRESS_HTTP_'+r.status);
+ let r;
+ for(let attempt=0;attempt<3;attempt++){
+  try{r=await transport(url,{redirect:'error',signal:AbortSignal.timeout(12000)});}
+  catch(error){if(attempt===2||!(error instanceof TypeError||['AbortError','TimeoutError'].includes(error?.name)))throw error;await new Promise(resolve=>setTimeout(resolve,300*(attempt+1)));continue;}
+  if([429,502,503,504].includes(r.status)&&attempt<2){await r.body?.cancel();await new Promise(resolve=>setTimeout(resolve,300*(attempt+1)));continue;}
+  break;
+ }
+ assert(r?.ok,'WORDPRESS_HTTP_'+r?.status);
  const reader=r.body?.getReader();assert(reader);let size=0;const parts=[];
  while(true){const p=await reader.read();if(p.done)break;size+=p.value.length;if(size>limit){await reader.cancel();throw Error('WORDPRESS_RESPONSE_LIMIT');}parts.push(p.value);}
  return {bytes:Buffer.concat(parts),headers:r.headers};

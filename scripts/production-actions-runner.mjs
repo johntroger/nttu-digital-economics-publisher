@@ -34,6 +34,11 @@ export async function runRunnerProtocol(client,options){
  async function finish(result){await api('/runner/evidence',{attempt:attempt.attempt,result});await checkpoint('after_evidence');const done=await api('/runner/finalize',{attempt:attempt.attempt});return report(done.state);}
  try{
   await checkpoint('before_claim');const claimStarted=performance.now();held=await client.call('/runner/claim',{runner});
+  // Cleaning an expired, unsent claim is not today's publication. Reload the
+  // server state in this same invocation so a once-daily trigger is not wasted.
+  for(let cleanup=0;held.state==='expired'&&cleanup<2;cleanup++){
+   await checkpoint('after_stale_claim_cleanup');held=await client.call('/runner/claim',{runner});
+  }
   if(!['held','requested','unknown'].includes(held.state))return report(held.state);
   descriptor(held);
   if(options.expectedRelease!==undefined&&held.release!==options.expectedRelease)throw Error('RUNNER_RELEASE_CHANGED');

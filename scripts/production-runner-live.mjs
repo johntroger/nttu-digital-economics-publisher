@@ -3,9 +3,10 @@ import {runRunnerProtocol} from './production-actions-runner.mjs';
 import {scanRunnerStock} from './production-runner-stock.mjs';
 import {readRunnerQuota,readRunnerPolicy,githubJSON,REPOSITORY} from './production-runner-quota.mjs';
 import {ProductionMetaPublisher,PRODUCTION_PAGE} from '../src/production/publisher-provider.ts';
+import {refreshRunnerConnection} from './production-runner-connection.mjs';
 export const LIVE_RUNNER_ORIGIN='https://nttu-publisher-runner.nttu-kts-johntroger.workers.dev';
 export const LIVE_WORKFLOW='.github/workflows/production-runner.yml';
-export const runnerResultFailed=state=>['runner_failed','quota_blocked','needs_reconciliation','unknown','held_or_closed','claim_lost'].includes(state);
+export const runnerResultFailed=state=>['runner_failed','quota_blocked','needs_reconciliation','unknown','held_or_closed','claim_lost','expired'].includes(state);
 export function trustedRunnerContext(env){
  return env.PRODUCTION_ACTIONS_ENABLED==='true'&&env.GITHUB_ACTIONS==='true'&&env.GITHUB_REPOSITORY===REPOSITORY&&env.GITHUB_EVENT_NAME==='workflow_dispatch'&&env.GITHUB_REF==='refs/heads/main'&&env.GITHUB_WORKFLOW_REF===REPOSITORY+'/'+LIVE_WORKFLOW+'@refs/heads/main'&&/^[a-f0-9]{40}$/.test(env.PRODUCTION_RUNNER_RELEASE??'')&&env.GITHUB_SHA===env.PRODUCTION_RUNNER_RELEASE&&/^[1-9][0-9]{0,19}$/.test(env.GITHUB_RUN_ID??'');
 }
@@ -40,18 +41,21 @@ export async function runProductionActions(env,{transport=fetch,now=Date.now()}=
   if(!quota.allowed)return {state:'quota_blocked',reason:quota.reason,realPublication:'NOT_RUN'};
   client=liveRunnerClient(env,transport);
   const before=await client.call('/runner/status');if(before.release!==env.PRODUCTION_RUNNER_RELEASE)throw Error('RUNNER_RELEASE_CHANGED');
+  let connection;
+  if(env.RUNNER_CONNECTION_SYNC==='true')connection=await refreshRunnerConnection(env,client.provider,{transport,now});
+  if(env.RUNNER_CONNECTION_ONLY==='true')return {state:'connection_verified',connection,dispatches:0};
   await client.call('/runner/heartbeat',{runId:env.GITHUB_RUN_ID,state:'started'});
   // Recovery must precede stock. A failed stock scan never erases intent.
   const result=await runRunnerProtocol(client,{quotaAllowed:true,expectedRelease:env.PRODUCTION_RUNNER_RELEASE,maxMs:Math.max(1,180000-Math.ceil(performance.now()-began))});
   if(performance.now()-began>=180000)throw Error('RUNNER_TIME_BUDGET');
-  if(!['needs_reconciliation','unknown','held_or_closed','claim_lost'].includes(result.state))await scanRunnerStock(client,{expectedRelease:env.PRODUCTION_RUNNER_RELEASE,maxMs:Math.max(1,180000-(performance.now()-began))});
+  if(!['needs_reconciliation','unknown','held_or_closed','claim_lost','expired'].includes(result.state))await scanRunnerStock(client,{expectedRelease:env.PRODUCTION_RUNNER_RELEASE,maxMs:Math.max(1,180000-(performance.now()-began))});
   const after=await client.call('/runner/status');if(after.release!==env.PRODUCTION_RUNNER_RELEASE)throw Error('RUNNER_RELEASE_CHANGED');
-  const unresolved=['needs_reconciliation','unknown','held_or_closed','claim_lost'].includes(result.state);
-  await client.call('/runner/heartbeat',{runId:env.GITHUB_RUN_ID,state:result.state==='claim_lost'?'failed':unresolved?'needs_reconciliation':'completed'});
+  const unresolved=['needs_reconciliation','unknown','held_or_closed','claim_lost','expired'].includes(result.state);
+  await client.call('/runner/heartbeat',{runId:env.GITHUB_RUN_ID,state:['claim_lost','expired'].includes(result.state)?'failed':unresolved?'needs_reconciliation':'completed'});
   return {state:result.state,...(typeof result.reason==='string'?{reason:result.reason}:{}),dispatches:result.mockPosts,paused:after.paused,generation:after.generation,runnerMs:Math.ceil(performance.now()-began)};
- }catch{
+ }catch(error){
   if(client)try{await client.call('/runner/heartbeat',{runId:env.GITHUB_RUN_ID,state:'failed'});}catch{}
-  return {state:'runner_failed',needsReconciliation:true};
+  return {state:'runner_failed',reason:typeof error?.message==='string'&&/^[A-Z_]{1,100}$/.test(error.message)?error.message:'RUNNER_UNAVAILABLE',needsReconciliation:true};
  }
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
